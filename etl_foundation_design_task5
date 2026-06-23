@@ -1,0 +1,460 @@
+# ETL Foundation Framework Design
+
+This document details the engineering specifications, design patterns, and components built for the Maharashtra Public Health Observatory ETL foundation. The framework implements a modular, configuration-driven architecture to ingest public health datasets (HMIS, NFHS-5, RHS, Census) using a shared pipeline lifecycle.
+
+---
+
+## 1. ETL Architecture Diagram
+
+### Objective
+Provide a unified, multi-layered data pipeline architecture enforcing strict separation of concerns, data immutability, audit logging, and quality classification.
+
+### Design
+The ETL engine adopts a classic **Raw → Staging → Curated → Database (Medallion)** data architecture:
+
+```mermaid
+flowchart TD
+    subgraph Raw Layer [1. RAW LAYER: Immutable Source Files]
+        A1[HMIS Excel/CSV]
+        A2[NFHS-5 Excel]
+        A3[RHS CSV]
+        A4[Census JSON/CSV]
+    end
+
+    subgraph Staging Layer [2. STAGING LAYER: Structured Cleaning]
+        B1[BasePipeline.extract]
+        B2[BasePipeline.validate]
+        B3[Type Casting & Rename]
+        B4[Staging DataFrame]
+    end
+
+    subgraph Curated Layer [3. CURATED LAYER: Normalization & Scoring]
+        C1[DistrictNormalizer]
+        C2[QualityEngine - Confidence Score]
+        C3[Curated DataFrame]
+    end
+
+    subgraph Database Layer [4. DATABASE LAYER: Load & Audit Log]
+        D1[(health_metrics)]
+        D2[(data_quality_log)]
+    end
+
+    A1 & A2 & A3 & A4 --> B1
+    B1 --> B2
+    B2 --> B3
+    B3 --> B4
+    B4 --> C1
+    C1 --> C2
+    C2 --> C3
+    C3 -->|load_health_metrics| D1
+    B2 & C1 & C2 -->|load_quality_log| D2
+```
+
+### Data Flow
+1. **Extract**: Source files are read from the `etl/raw/<dataset>` directory without modification.
+2. **Validate**: Raw schemas are checked for column existence, type safety, and reporting years.
+3. **Transform (Staging)**: Columns are cast, renamed according to mappings, and initial cleaning is executed.
+4. **Curate**: Raw district names are resolved to canonical names. Record-level confidence scores and dataset-level aggregated confidence are calculated.
+5. **Load**: Valid metrics are written to `health_metrics`. Issues are persisted in `data_quality_log`.
+
+### Risks
+* **Memory Exhaustion**: Large files (e.g., Census) can exhaust system memory.
+  * *Mitigation*: The base pipeline uses dataframes with streaming support (via Polars or chunked Pandas).
+* **Source Modification**: Accidental modification of raw data.
+  * *Mitigation*: Raw files are treated as read-only; the staging layer operates on copies loaded in memory.
+
+### Acceptance Criteria
+* Complete isolation of data layers: raw data files are never overwritten.
+* Every run of a pipeline yields records in `health_metrics` and audit trails in `data_quality_log`.
+
+---
+
+## 2. Final ETL Folder Structure
+
+### Objective
+Maintain a clean, self-documenting code layout that isolates individual framework responsibilities and simplifies the onboarding of future datasets.
+
+### Design
+The ETL framework is organized as a package within `backend/etl/`:
+
+```text
+backend/etl/
+├── __init__.py            # Package documentation
+├── config/
+│   └── __init__.py        # DatasetConfig, ColumnMapping, MetricCategory
+├── normalizers/
+│   └── __init__.py        # DistrictNormalizer (Tier 1-3 matching engine)
+├── validators/
+│   └── __init__.py        # Composable Validators (Missing, Range, Year, Duplicates)
+├── quality/
+│   └── __init__.py        # QualityEngine (Confidence scores & tiers)
+├── utils/
+│   └── __init__.py        # ETLRunLogger, ETLRunStats
+├── pipelines/
+│   └── __init__.py        # BasePipeline (Abstract execution blueprint)
+├── loaders/
+│   └── __init__.py        # database insert functions (health_metrics, logs)
+├── raw/                   # Subdirectories for raw data files (.gitkeep)
+├── staging/               # Placeholder for transient/staged cache files (.gitkeep)
+└── curated/               # Placeholder for curated export files (.gitkeep)
+```
+
+### Data Flow
+* Config classes (`config`) configure Pipeline subclasses (`pipelines`).
+* Pipelines call validators (`validators`), normalizers (`normalizers`), and confidence scorers (`quality`).
+* Run metrics are accumulated in logging utilities (`utils`).
+* Final output dataframes are processed and loaded via database loaders (`loaders`).
+
+### Risks
+* **Circular Dependencies**: Importing backend models (e.g. `HealthMetric`) into ETL packages can create circular references with database imports.
+  * *Mitigation*: Database loaders resolve model imports *locally inside the function scope* at runtime instead of module-level imports.
+
+### Acceptance Criteria
+* All ETL sub-packages must be self-contained and implement single-responsibility principles.
+* `backend/tests/` contains isolated test files verifying each folder's core functionality.
+
+---
+
+## 3. Validation Framework Design
+
+### Objective
+Implement a composable, highly reusable validator framework to inspect data quality and identify anomalies at any stage of the ETL pipeline.
+
+### Design
+All validators inherit from `BaseValidator` and return list of `ValidationIssue` structures:
+
+```mermaid
+classDiagram
+    class BaseValidator {
+        <<abstract>>
+        +validate(df) list~ValidationIssue~*
+    }
+    class RequiredColumnsValidator {
+        +required_columns: list~str~
+        +validate(df) list~ValidationIssue~
+    }
+    class MissingValueValidator {
+        +columns_to_check: list~str~
+        +error_threshold: float
+        +validate(df) list~ValidationIssue~
+    }
+    class RangeValidator {
+        +rules: list~RangeRule~
+        +validate(df) list~ValidationIssue~
+    }
+    class DuplicateRecordValidator {
+        +key_columns: list~str~
+        +validate(df) list~ValidationIssue~
+    }
+    class UnknownDistrictValidator {
+        +district_column: str
+        +canonical_set: set~str~
+        +validate(df) list~ValidationIssue~
+    }
+    class YearRangeValidator {
+        +year_column: str
+        +min_year: int
+        +max_year: int
+        +validate(df) list~ValidationIssue~
+    }
+
+    BaseValidator <|-- RequiredColumnsValidator
+    BaseValidator <|-- MissingValueValidator
+    BaseValidator <|-- RangeValidator
+    BaseValidator <|-- DuplicateRecordValidator
+    BaseValidator <|-- UnknownDistrictValidator
+    BaseValidator <|-- YearRangeValidator
+```
+
+### Data Flow
+* DataFrame → Validator Chain → Aggregated `list[ValidationIssue]`.
+* Validation issues include severity metadata (`info`, `warning`, `error`).
+* Issues are captured by the `ETLRunLogger` context manager and passed to the `data_quality_log` database table.
+
+### Risks
+* **Heavy Validation Overheads**: Checking millions of rows dynamically can bottleneck pipelines.
+  * *Mitigation*: Vectorized operations using Polars/Pandas built-in syntax to avoid row-by-row iteration.
+
+### Acceptance Criteria
+* Support for checking: missing values, out-of-bounds year ranges, duplicate compound keys, and negative metric values.
+* Fails compile or execution if schemas lack critical required fields.
+
+---
+
+## 4. District Normalization Framework
+
+### Objective
+Resolve all spelling deviations, historical district names, and common typos across all health datasets into Maharashtra's 36 canonical districts.
+
+### Design
+The district normalization utilizes a **Three-Tier Resolution Strategy**:
+
+| Tier | Resolution Method | Confidence | Example |
+|---|---|---|---|
+| **Tier 1** | Exact match (case & whitespace normalized) | `1.0` | `"Pune"` $\rightarrow$ `"Pune"` |
+| **Tier 2** | Predefined Alias table lookup | `0.95` | `"Aurangabad"` $\rightarrow$ `"Chhatrapati Sambhajinagar"` |
+| **Tier 3** | Fuzzy token similarity matching (cutoff 0.75) | `0.75–0.94` | `"Aurngabad"` $\rightarrow$ `"Chhatrapati Sambhajinagar"` |
+
+* Unresolved strings evaluate to `None` with a confidence score of `0.0` and trigger a `warning` flag.
+
+### Data Flow
+```text
+Raw String
+  ↓
+Clean: lowercase, collapse spaces, strip punctuation
+  ↓
+Is it Canonical? ──── (Yes) ──→ Return Canonical Name (Conf: 1.0)
+  ↓ (No)
+Is it an Alias? ───── (Yes) ──→ Return Alias Map Target (Conf: 0.95)
+  ↓ (No)
+Fuzzy Match (>0.75) ─ (Yes) ──→ Return Best Match String (Conf: Ratio)
+  ↓ (No)
+Unresolved ───────────────────→ Return None (Conf: 0.0) + Log issue
+```
+
+### Risks
+* **Fuzzy Match Collisions**: Near-spelling overlap between distinct districts (e.g. `Washim` vs `Wardha`).
+  * *Mitigation*: A high fuzzy match cutoff (`0.75`) prevents false positives. Explicit alias mappings map known variants safely.
+
+### Acceptance Criteria
+* Correctly resolve:
+  * `Ahmednagar`, `Ahmed Nagar`, `Ahmadnagar` $\rightarrow$ `Ahilyanagar`
+  * `Aurangabad` $\rightarrow$ `Chhatrapati Sambhajinagar`
+  * `Osmanabad` $\rightarrow$ `Dharashiv`
+* Returns confidence scores corresponding to the matching tier.
+
+---
+
+## 5. Confidence Score Framework
+
+### Objective
+Compute transparent, auditable reliability scores for both individual records and entire datasets to build trust in the observatory's dashboard displays.
+
+### Design
+The quality engine applies a **deductive penalty model** starting from a baseline score of `1.0`:
+
+```
+Record Score = Clamp(1.0 - Sum(Penalties), 0.0, 1.0)
+```
+
+#### Record Penalties Table
+| Issue | Penalty Deduction |
+|---|---|
+| Missing optional field | `-0.15` per occurrence |
+| District resolved via Alias (Tier 2) | `-0.05` |
+| District resolved via Fuzzy (Tier 3) | `-0.30` |
+| District name Unresolved | `-0.50` |
+| Value range violation | `-0.10` per occurrence |
+| Duplicate record key | `-0.20` |
+
+#### Confidence Tiers
+* **HIGH**: `0.80 – 1.00`
+* **MEDIUM**: `0.50 – 0.79`
+* **LOW**: `0.00 – 0.49`
+
+#### Dataset Aggregate Score
+A weighted rating combining record quality and geographical completeness:
+```
+Dataset Score = (0.7 * Mean Record Score) + (0.3 * District Coverage Ratio) - Validation Error Penalties
+```
+
+### Data Flow
+1. Curation layer retrieves record metrics, normalizer output, and validator flags.
+2. `QualityEngine.score_record` calculates confidence and tier.
+3. Scores are written to the database under `health_metrics.confidence_score`.
+
+### Risks
+* **Dataset Score Skew**: A dataset with complete data but fuzzy-matched names might be classified too low.
+  * *Mitigation*: Tier-3 fuzzy match limits deductions to `-0.30` allowing a record with exact metrics to stay in the MEDIUM range.
+
+### Acceptance Criteria
+* Record-level confidence score calculation is mathematical and auditable.
+* Aggregate scores display in UI dashboards as standard quality badges.
+
+---
+
+## 6. Data Quality Framework
+
+### Objective
+Provide comprehensive audit logs of all schema, missing data, value range, and duplicate issues discovered during ingest runs.
+
+### Design
+All pipeline validation failures are mapped to standard `data_quality_log` records:
+
+```python
+class DataQualityLog(Base):
+    __tablename__ = "data_quality_log"
+    id = Column(Integer, primary_key=True)
+    dataset = Column(String(50), nullable=False)
+    district_name = Column(String(100), nullable=True)
+    issue_type = Column(String(100), nullable=False)
+    severity = Column(String(20), nullable=False)
+    details = Column(Text, nullable=True)
+    completeness_pct = Column(Float, nullable=True)
+    created_at = Column(DateTime, default=func.now())
+```
+
+### Data Flow
+* Validators extract structural deviations $\rightarrow$ `ValidationIssue` models are compiled $\rightarrow$ `load_quality_log` commits issues to `data_quality_log` database table.
+
+### Risks
+* **Database Swamping**: Verbose issues on large datasets creating millions of log rows.
+  * *Mitigation*: Roll up row-level errors into a column/district aggregate summary when log counts exceed limits.
+
+### Acceptance Criteria
+* Standard quality checks (Missing, Year, Range, Duplicate, District) are written to Postgres.
+* A FastAPI endpoint `/api/v1/data-quality` can query logs for dashboard visualization.
+
+---
+
+## 7. ETL Logging Framework
+
+### Objective
+Expose real-time progress, run performance, and output metrics for all ingestion runs to standard out and log systems.
+
+### Design
+Uses a Python context manager wrapper `ETLRunLogger` to capture and report pipeline runs:
+
+```python
+with ETLRunLogger("dataset_name") as run:
+    # ingest steps
+    run.stats.rows_raw = len(df)
+    run.log_validation_issues(issues)
+```
+
+### Data Flow
+* Run start triggers timestamp $\rightarrow$ Ingest updates stats dataclass $\rightarrow$ Exit calculates elapsed time, writes structured log block:
+
+```text
+ETL pipeline completed for 'hmis'
+  Duration:              2.45s
+  Rows (raw):            1200
+  Rows (staged):         1150
+  Rows (curated):        1150
+  Rows (loaded):         1150
+  Validation errors:     0
+  Validation warnings:   12
+  Districts matched:     35
+  Districts unresolved:  1
+  Mean confidence:       0.93
+```
+
+### Risks
+* **Exceptions Swallowing**: Pipeline failures hidden by context managers.
+  * *Mitigation*: The `__exit__` method captures, logs exceptions, and re-raises them to stop process executing further.
+
+### Acceptance Criteria
+* Standardized log outputs printed to stdout during all Docker compose executions.
+
+---
+
+## 8. Dataset Configuration Strategy
+
+### Objective
+Decouple pipelines from specific spreadsheet templates, allowing metadata changes to happen in configs without modifying pipeline code.
+
+### Design
+Utilizes Pydantic-friendly dataclasses `DatasetConfig` and `ColumnMapping`:
+
+```python
+@dataclass
+class ColumnMapping:
+    source_column: str
+    metric_key: str
+    unit: str
+    category: MetricCategory
+    nullable: bool = False
+    min_value: float | None = None
+    max_value: float | None = None
+```
+
+```python
+@dataclass
+class DatasetConfig:
+    dataset_name: str
+    source_type: SourceType
+    district_column: str
+    year_column: str | None = None
+    column_mappings: list[ColumnMapping] = field(default_factory=list)
+```
+
+### Data Flow
+* Config instance loaded $\rightarrow$ Injected into Pipeline $\rightarrow$ Dictates columns selected, validators assigned, database targets mapped.
+
+### Risks
+* **Out of Date Configs**: Source file column names drift over time.
+  * *Mitigation*: Schema verification checks run as Phase 1 (Extract validation) to flag schema drift immediately.
+
+### Acceptance Criteria
+* Adding a new indicator is achieved solely by adding a new `ColumnMapping` item to the configuration.
+
+---
+
+## 9. HMIS Integration Path
+
+### Objective
+Ensure upcoming HMIS dataset ingestion integrates with the ETL foundation without duplication of normalizer, validator, or logging resources.
+
+### Design
+HMIS will inherit from `BasePipeline` and implement standard interfaces:
+
+```mermaid
+classDiagram
+    class BasePipeline {
+        +config: DatasetConfig
+        +normalizer: DistrictNormalizer
+        +quality_engine: QualityEngine
+        +run()
+        +validate(df)
+        +extract()*
+        +transform(df)*
+        +curate(df)*
+        +load(df)
+    }
+    class HMISPipeline {
+        +extract() DataFrame
+        +transform(raw_df) DataFrame
+        +curate(staged_df) DataFrame
+        +load(curated_df) int
+    }
+    BasePipeline <|-- HMISPipeline
+```
+
+#### Reuse Matrix
+* **District Normalizer**: 100% Reused (custom alias list can be injected via `extra_aliases` config).
+* **Validators**: 100% Reused (`MissingValue`, `Duplicate`, `Range`, `YearRange`, `UnknownDistrict`).
+* **Confidence Engine**: 100% Reused (calculates record scores and dataset level metrics).
+* **Logging System**: 100% Reused (outputs standardized ETL stats blocks).
+* **Database Loaders**: 100% Reused (writes parsed records directly to `health_metrics` table).
+
+### Data Flow
+```text
+[HMIS Excel] ──→ extract (read sheets)
+                  ↓
+             validate (columns, year)
+                  ↓
+             transform (melt metrics to EAV rows)
+                  ↓
+             curate (normalize districts, compute scores)
+                  ↓
+             load (bulk load into postgres)
+```
+
+### Risks
+* **Diverse spreadsheet sheets**: HMIS data is spread across different sheets.
+  * *Mitigation*: The `HMISPipeline.extract()` override will utilize Excel loaders (e.g. openpyxl/calamine) configured via the `DatasetConfig.extra` parameters.
+
+### Acceptance Criteria
+* HMIS codebase consists only of custom parsing and EAV melt logic; all validation, normalization, and quality audits utilize base classes.
+
+---
+
+## 10. Acceptance Criteria
+
+| Ingestion Step | Target Checklist | Verification command / Test |
+|---|---|---|
+| **Database Migrations** | Initial schema tables exist | `alembic current` (verify revision `0001` applied) |
+| **Normalizer Logic** | Spelling variation resolution | `pytest backend/tests/test_normalizer.py` (all pass) |
+| **Validation Rules** | Rejects invalid years and duplicates | `pytest backend/tests/` |
+| **Confidence Scoring** | Deducts penalties correctly | QualityEngine unit test validation |
+| **Log Output** | ETL run logs output to console | Verify stdout matching expected layout |

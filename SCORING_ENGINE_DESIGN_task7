@@ -1,0 +1,141 @@
+# SCORING ENGINE DESIGN — HMIS SERVICE DELIVERY PROXY
+
+## Goal Description
+Transform raw HMIS 2023-24 metrics into meaningful, ranked, and auditable district-level healthcare infrastructure scores. Because we are constrained to using **only HMIS data** (which tracks service delivery rather than raw facility counts), we will use service utilization and coverage rates as a **proxy** for infrastructure capacity and availability.
+
+> [!WARNING]
+> **User Review Required: Schema Change Recommendation**
+> The current `infrastructure_scores` table is hardcoded with RHS-specific columns (`hospital_density_score`, `phc_density_score`, etc.). Since we are starting with HMIS data and need to support future datasets without constant schema migrations, I strongly recommend replacing these hardcoded columns with a generic JSONB column `component_scores` (or similar). This allows dynamic tracking of sub-scores based on the `methodology_version`.
+
+---
+
+## 1. Score Methodology Design
+
+**What metrics should contribute?**
+We will exclusively use percentage/rate-based metrics rather than raw counts. Raw counts (like `anc_registered`) heavily favor highly populated districts (like Pune/Mumbai) and do not reflect the true access/coverage of the infrastructure. 
+
+The selected metrics are:
+1. `delivery_anc_4_or_more_visits_pct` (Maternal Care)
+2. `delivery_institutional_deliveries_pct` (Facility Delivery)
+3. `delivery_full_immunization_pct` (Child Health)
+4. `delivery_hepb_birth_dose_pct` / First Trimester Registration Ratio (Early Care)
+
+**Why?**
+High service coverage directly implies that the underlying infrastructure (PHCs, SCs, Hospitals) is accessible, functional, and staffed well enough to reach the target population. 
+
+**How are missing values handled?**
+If a district is missing a specific metric, it receives the median score of that metric across all reporting districts, but incurs a penalty via the Confidence Adjustment model.
+
+---
+
+## 2. Infrastructure Score Formula
+
+**Process Flow:**
+```text
+Raw Metrics (health_metrics table)
+↓
+Normalization (Ensure all values are scaled 0-100)
+↓
+Weighted Components (Apply category weights)
+↓
+Base Composite Score (Sum of weighted components)
+↓
+Confidence Adjustment (Penalty based on data quality)
+↓
+Final District Rank
+```
+
+**Formulas:**
+- `Maternal_Score = MIN(100, MAX(0, delivery_anc_4_or_more_visits_pct))`
+- `Delivery_Score = MIN(100, MAX(0, delivery_institutional_deliveries_pct))`
+- `Immunization_Score = MIN(100, MAX(0, delivery_full_immunization_pct))`
+- `Base_Score = (Maternal_Score * W1) + (Delivery_Score * W2) + (Immunization_Score * W3)`
+- `Final_Score = Base_Score * Confidence_Multiplier`
+
+---
+
+## 3. Score Components & Weights
+
+| Component Category | Contributing Metric | Weight | Interpretation |
+| :--- | :--- | :--- | :--- |
+| **Maternal Health Access** | `delivery_anc_4_or_more_visits_pct` | 35% | High ANC coverage indicates accessible primary healthcare (Sub-centers/PHCs) and functional outreach programs. |
+| **Institutional Capacity** | `delivery_institutional_deliveries_pct` | 35% | The gold standard for operational, staffed 24/7 delivery points (PHCs, CHCs, District Hospitals). |
+| **Preventive Child Health** | `delivery_full_immunization_pct` | 30% | Reflects cold chain infrastructure, staffing, and consistent community access. |
+
+*Justification: Institutional deliveries and continuous ANC require significantly more physical infrastructure and continuous staffing than immunization drives. Hence, they are weighted slightly higher.*
+
+---
+
+## 4. Confidence Adjustment Model
+
+The ETL pipeline assigned a `confidence_score` (0.0 to 1.0) to every metric. The scoring engine calculates the district's overall confidence as the **average** of the individual metric confidences used in the calculation.
+
+**Penalty Formula:**
+```text
+Confidence_Multiplier = 0.85 + (0.15 * District_Avg_Confidence)
+```
+- If a district has perfect data (`confidence = 1.0`), the multiplier is `0.85 + 0.15 = 1.0` (No penalty).
+- If a district's data is shaky or has imputed missing metrics (`confidence = 0.5`), the multiplier is `0.85 + 0.075 = 0.925` (7.5% penalty to the final score).
+
+*Justification: We do not want to heavily punish districts with minor data gaps, but we must ensure that high rankings are backed by highly confident data.*
+
+---
+
+## 5. Database Schema Impact
+
+### Current Review of `infrastructure_scores` Table
+- `score` (Float) - Keep
+- `rank` (Integer) - Keep
+- `confidence_score` (Float) - Keep
+- `methodology_version` (String) - Keep, we will use `"hmis_proxy_v1.0"`.
+- `computed_at` (Timestamp) - Keep
+
+### Proposed Schema Changes
+
+#### [MODIFY] `backend/app/models/infrastructure_score.py`
+- **[DELETE]** `hospital_density_score`, `phc_density_score`, `chc_density_score`, `bed_density_score`, `population_pressure_score`
+- **[NEW]** `component_scores` (JSONB) - To dynamically store `{ "maternal_care": 85.2, "institutional_delivery": 90.1, "immunization": 88.5 }`. This generic approach prevents schema lock-in and avoids running Alembic migrations every time a methodology adds or renames a sub-score.
+
+*Tradeoff*: We lose rigid SQLAlchemy schema typing for sub-scores, but gain immense flexibility for analytical methodologies that evolve rapidly.
+
+---
+
+## 6. Scoring Engine Implementation Plan
+
+#### [NEW] `backend/app/scoring/calculator.py`
+- Implements `ScoreCalculator(session)` which queries the metrics.
+- Method `compute_district_score(district_id, year)` to apply the weights and confidence multiplier.
+
+#### [NEW] `backend/app/scoring/ranker.py`
+- Implements `RankingEngine(session)`.
+- Method `rank_all_districts(year, methodology_version)`. Sorts the computed scores, handles ties (dense ranking), assigns percentiles `((N - Rank) / (N - 1)) * 100`, and persists everything to the DB.
+
+#### [NEW] `backend/scripts/run_scoring.py`
+- CLI script to execute the engine across all districts for a given year.
+
+---
+
+## 7. Example Illustrative Results
+
+*Assuming methodology version `hmis_proxy_v1.0`*
+
+| Rank | District | Score | Confidence | Maternal Component | Inst. Delivery Component |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 1 | Pune | 94.2 | 0.98 | 96.0 | 95.5 |
+| 2 | Mumbai Suburban | 92.1 | 1.00 | 90.0 | 98.0 |
+| ... | ... | ... | ... | ... | ... |
+| 35 | Gadchiroli | 54.3 | 0.85 | 50.1 | 55.0 |
+| 36 | Nandurbar | 48.7 | 0.80 | 45.0 | 49.2 |
+
+---
+
+## 8. Open Questions & Future Scalability
+
+**Can this scoring engine support future HMIS, RHS, and NFHS integration without redesign?**
+
+**YES, with the proposed JSONB schema change.** 
+By removing hardcoded columns and shifting to `component_scores = JSONB` alongside `methodology_version`, the architecture is completely decoupled from the data sources. 
+When RHS data is ingested (Task 8), we simply create a new calculator class (e.g., `RhsPhysicalInfraCalculator`) and write scores using a new methodology version tag (`rhs_physical_v1.0`). The presentation layer (API/Frontend) simply renders whatever sub-keys exist in the `component_scores` JSON blob.
+
+> **Question for User:** 
+> Do you approve replacing the hardcoded `*_density_score` columns in the `infrastructure_scores` table with a flexible `component_scores` JSON/JSONB column?

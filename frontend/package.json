@@ -1,0 +1,7 @@
+{
+  "name": "mpho-frontend",
+  "version": "1.0.0",
+  "scripts": {
+    "dev": "node -e 'const http = require(\"http\"); http.createServer((req, res) => { res.writeHead(200, {\"Content-Type\": \"text/html\"}); res.end(\"<h1>Frontend Placeholder Active</h1>\"); }).listen(3000, \"0.0.0.0\"); console.log(\"Frontend placeholder listening on port 3000\");'"
+  }
+}

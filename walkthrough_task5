@@ -1,0 +1,386 @@
+# Walkthrough — Task 3: Database Foundation, Alembic & Initial Schema
+
+---
+
+## 1. ER Diagram
+
+```mermaid
+erDiagram
+    districts ||--o{ health_metrics : "has many"
+    districts ||--o{ infrastructure_scores : "has many"
+    districts ||--o{ outlier_flags : "has many"
+
+    districts {
+        int id PK
+        varchar district_name UK "Canonical name"
+        varchar district_code UK "Census code"
+        varchar state_name "'Maharashtra'"
+        int population "Census population"
+        float area_sq_km "Geographic area"
+        geometry geom "MultiPolygon SRID 4326"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    health_metrics {
+        int id PK
+        int district_id FK
+        varchar metric_name "e.g. phc_count"
+        float metric_value "nullable if missing"
+        varchar unit "count, percent, per_lakh"
+        varchar source "hmis, nfhs5, rhs, census"
+        int year "Reporting year"
+        float confidence_score "0.0-1.0"
+        timestamptz created_at
+    }
+
+    infrastructure_scores {
+        int id PK
+        int district_id FK
+        int year
+        float score "0-100"
+        int rank "1-36"
+        float percentile "0-100"
+        float hospital_density_score
+        float phc_density_score
+        float chc_density_score
+        float bed_density_score
+        float population_pressure_score
+        varchar methodology_version
+        float confidence_score "0.0-1.0"
+        timestamptz computed_at
+    }
+
+    outlier_flags {
+        int id PK
+        int district_id FK
+        varchar outlier_type "constrained enum"
+        varchar severity "low-critical"
+        varchar metric_name
+        float infra_score
+        float outcome_value
+        float z_score
+        text explanation
+        varchar methodology_version
+        timestamptz detected_at
+    }
+
+    data_quality_log {
+        int id PK
+        varchar dataset "hmis, nfhs5, rhs, census"
+        varchar district_name "nullable"
+        varchar issue_type "e.g. missing_value"
+        varchar severity "info, warning, error"
+        text details
+        float completeness_pct "0-100"
+        timestamptz created_at
+    }
+```
+
+> [!NOTE]
+> `data_quality_log` intentionally has no FK to `districts`. It records issues discovered *during* ETL — including districts whose names haven't been resolved yet or dataset-wide problems that aren't district-specific.
+
+---
+
+## 2. Database Schema — Table by Table
+
+---
+
+### Table: `districts`
+
+| Aspect | Detail |
+|---|---|
+| **Why it exists** | Master reference for Maharashtra's 36 districts. Every analytics table references this. |
+| **Why it's needed** | Single source of truth for district identity, spatial boundaries, and basic demographics. |
+
+| Field | Type | Nullable | Constraint | Purpose |
+|---|---|---|---|---|
+| `id` | `INTEGER` | No | PK, auto-increment | Surrogate key |
+| `district_name` | `VARCHAR(100)` | No | UNIQUE | Canonical name after normalization |
+| `district_code` | `VARCHAR(10)` | No | UNIQUE | Census code / short identifier |
+| `state_name` | `VARCHAR(50)` | No | DEFAULT 'Maharashtra' | Scope marker (always Maharashtra) |
+| `population` | `INTEGER` | Yes | — | Populated by Census ETL |
+| `area_sq_km` | `FLOAT` | Yes | — | Geographic area |
+| `geom` | `geometry(MultiPolygon, 4326)` | Yes | — | District boundary polygon |
+| `created_at` | `TIMESTAMPTZ` | No | DEFAULT now() | Row creation timestamp |
+| `updated_at` | `TIMESTAMPTZ` | No | DEFAULT now() | Last update timestamp |
+
+**Risks**: District name normalization is the #1 data engineering challenge. Names differ across sources (Ahmednagar vs Ahilyanagar vs Ahmed Nagar).
+
+---
+
+### Table: `health_metrics`
+
+| Aspect | Detail |
+|---|---|
+| **Why it exists** | Flexible storage for dozens of different health indicators from 4+ data sources. |
+| **Why it's needed** | EAV pattern avoids a 200-column wide table and allows new metrics without migrations. |
+
+| Field | Type | Nullable | Constraint | Purpose |
+|---|---|---|---|---|
+| `id` | `INTEGER` | No | PK | Surrogate key |
+| `district_id` | `INTEGER` | No | FK → districts.id (CASCADE) | District reference |
+| `metric_name` | `VARCHAR(100)` | No | — | Machine-readable key |
+| `metric_value` | `FLOAT` | Yes | — | NULL means data missing |
+| `unit` | `VARCHAR(50)` | Yes | — | Measurement unit |
+| `source` | `VARCHAR(50)` | No | — | Data provenance |
+| `year` | `INTEGER` | No | CHECK 2000–2100 | Reporting period |
+| `confidence_score` | `FLOAT` | Yes | CHECK 0.0–1.0 | Data reliability |
+| `created_at` | `TIMESTAMPTZ` | No | DEFAULT now() | Load timestamp |
+
+**Unique**: `(district_id, metric_name, source, year)` — prevents duplicate ETL loads.
+
+**Risks**: metric_name must follow a strict naming convention or the API will have inconsistent keys. Document in data dictionary.
+
+---
+
+### Table: `infrastructure_scores`
+
+| Aspect | Detail |
+|---|---|
+| **Why it exists** | Stores the core analytical output — the Infrastructure Access Proxy Score. |
+| **Why it's needed** | Pre-computed scores enable instant dashboard queries. Sub-scores enable transparency. |
+
+| Field | Type | Nullable | Constraint | Purpose |
+|---|---|---|---|---|
+| `id` | `INTEGER` | No | PK | Surrogate key |
+| `district_id` | `INTEGER` | No | FK → districts.id (CASCADE) | District reference |
+| `year` | `INTEGER` | No | — | Score period |
+| `score` | `FLOAT` | No | CHECK 0.0–100.0 | Composite score |
+| `rank` | `INTEGER` | Yes | CHECK 1–36 | Position among districts |
+| `percentile` | `FLOAT` | Yes | CHECK 0.0–100.0 | Percentile position |
+| `hospital_density_score` | `FLOAT` | Yes | — | Sub-score component |
+| `phc_density_score` | `FLOAT` | Yes | — | Sub-score component |
+| `chc_density_score` | `FLOAT` | Yes | — | Sub-score component |
+| `bed_density_score` | `FLOAT` | Yes | — | Sub-score component |
+| `population_pressure_score` | `FLOAT` | Yes | — | Sub-score component |
+| `methodology_version` | `VARCHAR(20)` | No | DEFAULT 'v1.0' | Audit trail for formula changes |
+| `confidence_score` | `FLOAT` | Yes | CHECK 0.0–1.0 | Adjusted for data completeness |
+| `computed_at` | `TIMESTAMPTZ` | No | DEFAULT now() | Computation timestamp |
+
+**Unique**: `(district_id, year, methodology_version)` — one score per method per year.
+
+**Risks**: When weights change, old scores must not be silently overwritten. The methodology_version + unique constraint prevents this.
+
+---
+
+### Table: `outlier_flags`
+
+| Aspect | Detail |
+|---|---|
+| **Why it exists** | Records districts where infrastructure level doesn't match health outcomes — the project's signature feature. |
+| **Why it's needed** | Pre-computed outlier flags enable fast exploration. Storing z-scores and explanations avoids recomputation. |
+
+| Field | Type | Nullable | Constraint | Purpose |
+|---|---|---|---|---|
+| `id` | `INTEGER` | No | PK | Surrogate key |
+| `district_id` | `INTEGER` | No | FK → districts.id (CASCADE) | District reference |
+| `outlier_type` | `VARCHAR(50)` | No | CHECK IN (2 values) | Classification |
+| `severity` | `VARCHAR(20)` | No | CHECK IN (4 values) | Impact level |
+| `metric_name` | `VARCHAR(100)` | Yes | — | Triggering outcome metric |
+| `infra_score` | `FLOAT` | Yes | — | Evidence: infrastructure score |
+| `outcome_value` | `FLOAT` | Yes | — | Evidence: outcome metric |
+| `z_score` | `FLOAT` | Yes | — | Statistical deviation measure |
+| `explanation` | `TEXT` | Yes | — | Human-readable narrative |
+| `methodology_version` | `VARCHAR(20)` | No | DEFAULT 'v1.0' | Algorithm version |
+| `detected_at` | `TIMESTAMPTZ` | No | DEFAULT now() | Detection timestamp |
+
+**Risks**: Outlier detection is sensitive to the threshold chosen. The z_score column preserves the raw statistic so thresholds can be adjusted without re-running detection.
+
+---
+
+### Table: `data_quality_log`
+
+| Aspect | Detail |
+|---|---|
+| **Why it exists** | Audit trail for every ETL validation check — the foundation for "data quality is a first-class citizen." |
+| **Why it's needed** | Drives confidence badges in UI, the /data-quality endpoint, and trust in the platform's outputs. |
+
+| Field | Type | Nullable | Constraint | Purpose |
+|---|---|---|---|---|
+| `id` | `INTEGER` | No | PK | Surrogate key |
+| `dataset` | `VARCHAR(50)` | No | — | Source being validated |
+| `district_name` | `VARCHAR(100)` | Yes | — | NULL for dataset-wide issues |
+| `issue_type` | `VARCHAR(100)` | No | — | Check identifier |
+| `severity` | `VARCHAR(20)` | No | CHECK IN (3 values) | Triage level |
+| `details` | `TEXT` | Yes | — | Description |
+| `completeness_pct` | `FLOAT` | Yes | CHECK 0.0–100.0 | Field presence percentage |
+| `created_at` | `TIMESTAMPTZ` | No | DEFAULT now() | Log timestamp |
+
+**Risks**: Log volume could grow large if ETL runs frequently with verbose checks. Not a concern for MVP (runs once or rarely).
+
+---
+
+## 3. Index Strategy
+
+| Index | Table | Type | Columns | Why |
+|---|---|---|---|---|
+| `idx_districts_geom` | districts | **GIST** | `geom` | Spatial queries (ST_Contains, ST_Intersects) for map API. GIST is the only index type that supports geometry operations. |
+| `idx_health_metrics_district_metric` | health_metrics | btree | `district_id, metric_name` | Most common query: "all metrics for district X". Composite index covers both the FK join and the metric filter. |
+| `idx_health_metrics_source` | health_metrics | btree | `source` | Filter by data source ("show all HMIS data"). Used in data quality dashboards. |
+| `idx_scores_rank` | infrastructure_scores | btree | `rank` | Dashboard "top 5 / bottom 5" queries: `ORDER BY rank LIMIT 5`. |
+| `idx_scores_district` | infrastructure_scores | btree | `district_id` | District profile page: fetch score by district FK. |
+| `idx_outliers_type` | outlier_flags | btree | `outlier_type` | Outlier exploration page: filter by "good_infra_poor_outcome" or "poor_infra_good_outcome". |
+| `idx_outliers_district` | outlier_flags | btree | `district_id` | District profile: show outlier flags for a specific district. |
+| `idx_dq_dataset_district` | data_quality_log | btree | `dataset, district_name` | Quality dashboard: "show all issues for HMIS in Pune". |
+| `idx_dq_severity` | data_quality_log | btree | `severity` | Error triage: `WHERE severity = 'error'`. |
+
+---
+
+## 4. Files Created
+
+| File | Purpose |
+|---|---|
+| [config.py](file:///c:/public_health_platform/backend/app/config.py) | Pydantic Settings — reads `.env`, constructs database URL |
+| [database.py](file:///c:/public_health_platform/backend/app/database.py) | SQLAlchemy engine, session factory, `get_db()` dependency |
+| [models/base.py](file:///c:/public_health_platform/backend/app/models/base.py) | DeclarativeBase — avoids circular imports |
+| [models/district.py](file:///c:/public_health_platform/backend/app/models/district.py) | District ORM with inline PostGIS geometry |
+| [models/health_metric.py](file:///c:/public_health_platform/backend/app/models/health_metric.py) | EAV health metrics with uniqueness + range constraints |
+| [models/infrastructure_score.py](file:///c:/public_health_platform/backend/app/models/infrastructure_score.py) | Composite score with sub-components and methodology versioning |
+| [models/outlier_flag.py](file:///c:/public_health_platform/backend/app/models/outlier_flag.py) | Infrastructure-outcome mismatch flags |
+| [models/data_quality_log.py](file:///c:/public_health_platform/backend/app/models/data_quality_log.py) | ETL validation audit trail |
+| [models/__init__.py](file:///c:/public_health_platform/backend/app/models/__init__.py) | Re-exports all models for clean imports |
+| [alembic.ini](file:///c:/public_health_platform/backend/alembic.ini) | Alembic config — blank URL, set dynamically |
+| [alembic/env.py](file:///c:/public_health_platform/backend/alembic/env.py) | Migration runner — loads Settings, imports models |
+| [alembic/script.py.mako](file:///c:/public_health_platform/backend/alembic/script.py.mako) | Migration file template |
+| [alembic/versions/0001_initial_schema.py](file:///c:/public_health_platform/backend/alembic/versions/0001_initial_schema.py) | **Hand-written** initial migration with all 5 tables |
+| [requirements.txt](file:///c:/public_health_platform/backend/requirements.txt) | Pinned Python dependencies |
+
+---
+
+## 5. Migration Workflow
+
+### Why Hand-Written Migrations
+
+Alembic's autogenerate has three blind spots that affect this project:
+
+1. **Geometry columns**: `geometry(MultiPolygon, 4326)` is a PostGIS-specific type. Autogenerate renders it through GeoAlchemy2's type mapping, which can produce incorrect DDL depending on the library version.
+2. **GIST indexes**: Autogenerate creates standard btree indexes. Spatial indexes require `USING GIST` syntax that must be written as raw SQL via `op.execute()`.
+3. **Extension creation**: `CREATE EXTENSION IF NOT EXISTS postgis` must run before any geometry column is defined. Autogenerate has no concept of extensions.
+
+### Commands
+
+```bash
+# Apply all pending migrations (from inside the backend container)
+docker compose exec backend alembic upgrade head
+
+# Check current migration state
+docker compose exec backend alembic current
+
+# Roll back the last migration
+docker compose exec backend alembic downgrade -1
+
+# Roll back to clean slate
+docker compose exec backend alembic downgrade base
+
+# Generate offline SQL (for DBA review, no DB connection needed)
+docker compose exec backend alembic upgrade head --sql
+```
+
+### Creating Future Migrations
+
+```bash
+# Create a new empty migration (hand-write the content)
+docker compose exec backend alembic revision -m "add_new_table"
+
+# Edit the generated file in backend/alembic/versions/
+# Write upgrade() and downgrade() by hand
+```
+
+---
+
+## 6. Data Integrity Rules
+
+| Rule | Implementation | Enforced By |
+|---|---|---|
+| Unique district names | `UNIQUE` constraint on `districts.district_name` | Database |
+| Unique district codes | `UNIQUE` constraint on `districts.district_code` | Database |
+| No duplicate metrics | `UNIQUE(district_id, metric_name, source, year)` | Database |
+| No duplicate scores | `UNIQUE(district_id, year, methodology_version)` | Database |
+| Valid confidence | `CHECK(confidence_score >= 0.0 AND <= 1.0)` | Database |
+| Valid year range | `CHECK(year >= 2000 AND year <= 2100)` | Database |
+| Valid score range | `CHECK(score >= 0.0 AND score <= 100.0)` | Database |
+| Valid rank range | `CHECK(rank >= 1 AND rank <= 36)` | Database |
+| Valid outlier types | `CHECK(outlier_type IN (...))` | Database |
+| Valid severity levels | `CHECK(severity IN (...))` | Database |
+| Cascade deletes | `ON DELETE CASCADE` on all FK columns | Database |
+| Geometry type safety | `geometry(MultiPolygon, 4326)` typed column | PostGIS |
+
+---
+
+## 7. Acceptance Criteria
+
+| Check | Verification Command | Expected Result |
+|---|---|---|
+| PostGIS enabled | `SELECT postgis_full_version();` | Returns version string |
+| Migration runs | `alembic upgrade head` | Exits with no errors |
+| Migration state | `alembic current` | Shows revision `0001` (head) |
+| `districts` exists | `\dt districts` | Table listed |
+| `health_metrics` exists | `\dt health_metrics` | Table listed |
+| `infrastructure_scores` exists | `\dt infrastructure_scores` | Table listed |
+| `outlier_flags` exists | `\dt outlier_flags` | Table listed |
+| `data_quality_log` exists | `\dt data_quality_log` | Table listed |
+| Spatial index exists | `\di idx_districts_geom` | GIST index listed |
+| Geometry column typed | `SELECT type, srid FROM geometry_columns WHERE f_table_name='districts';` | `MULTIPOLYGON`, `4326` |
+| Constraints active | `SELECT conname FROM pg_constraint WHERE conrelid='health_metrics'::regclass;` | Shows all CHECK and UNIQUE constraints |
+| Downgrade works | `alembic downgrade base` then `alembic upgrade head` | Round-trips cleanly |
+
+---
+
+## 8. Data Dictionary & Metric Naming Standards
+
+We have defined the canonical metric naming standard and established the `docs/data-dictionary.md` file before starting any ETL pipeline work.
+
+### Standardized Metric Key Structure
+Metric keys in `health_metrics.metric_name` now follow:
+`[category]_[indicator_name]_[unit_suffix]`
+
+Examples:
+- `demographic_population_total_count`
+- `infra_phc_count`
+- `density_hospital_per_lakh`
+- `delivery_full_immunization_pct`
+- `outcome_infant_mortality_rate`
+
+### District Name Normalization
+We listed the 36 official districts and defined explicit mapping patterns for historical names and common typos:
+- `Ahmednagar` / `Ahmed Nagar` / `Ahmadnagar` $\rightarrow$ `Ahilyanagar`
+- `Aurangabad` $\rightarrow$ `Chhatrapati Sambhajinagar`
+- `Osmanabad` $\rightarrow$ `Dharashiv`
+- Spelling fixes for `Buldhana`, `Gondia`, `Nashik`, `Beed`.
+
+---
+
+## 9. FastAPI Foundation
+
+We have successfully scaffolded the FastAPI application foundation under `backend/app` adhering to the required project directory structure:
+
+- **Configuration Layer**: `app/core/config.py` loads settings dynamically via Pydantic Settings, parsing `.env` parameters with validation constraints.
+- **Constants Definition**: `app/core/constants.py` encapsulates system metadata like application name, version (`0.1.0`), and API prefixes.
+- **Database Connection**: `app/db/session.py` defines the synchronous SQLAlchemy `engine`, `SessionLocal`, and `get_db` generator.
+- **Structured Logging Integration**: `app/core/logging.py` implements a custom logger and `LoggingMiddleware` which tracks incoming HTTP requests, process duration (ms), client IPs, and status codes. For production envs, logging outputs in a standardized JSON format.
+- **API Versioning Architecture**: Versioned endpoints under `app/api/routers/` coordinate through `api_v1.py` and are loaded under `/api/v1`.
+- **System Endpoints**: 
+  - `GET /api/v1/health` checks app and database connectivity.
+  - `GET /api/v1/version` exposes system details.
+- **Test Suite**: Structured testing files under `tests/` leverage a smart database-reachability check. When the database is offline/unreachable (e.g., local development on host without active Docker compose), database-dependent tests are skipped automatically (`s`), whereas independent routes such as `/version` continue to run and pass successfully (`.`).
+
+---
+
+## 10. ETL Foundation
+
+We have successfully implemented the ETL pipeline foundation framework under `backend/etl`. The code leverages a structured **Raw → Staging → Curated → Database** lifecycle pattern.
+
+### Completed Components
+* **Dataset Config Engine**: Modelled under [config/\_\_init\_\_.py](file:///c:/public_health_platform/backend/etl/config/__init__.py) using frozen dataclasses to drive declarative column mappings, value limits, and thresholds.
+* **Three-Tier District Normalizer**: Encapsulated under [normalizers/\_\_init\_\_.py](file:///c:/public_health_platform/backend/etl/normalizers/__init__.py). Matches names using strict, alias table (e.g. `Ahmednagar` $\rightarrow$ `Ahilyanagar`), or fuzzy ratios.
+* **Validation Engine**: Composable validators implemented in [validators/\_\_init\_\_.py](file:///c:/public_health_platform/backend/etl/validators/__init__.py) for checking required columns, nulls, range limits, year spans, duplicates, and unknown districts.
+* **Confidence Scoring Model**: Deductive penalty model in [quality/\_\_init\_\_.py](file:///c:/public_health_platform/backend/etl/quality/__init__.py) that assigns `HIGH`, `MEDIUM`, or `LOW` quality badges.
+* **Structured Run Logger**: Context manager in [utils/\_\_init\_\_.py](file:///c:/public_health_platform/backend/etl/utils/__init__.py) measuring runtime, rows extracted/loaded, and errors.
+* **Base execution pipeline & Loaders**: Integrated via [pipelines/\_\_init\_\_.py](file:///c:/public_health_platform/backend/etl/pipelines/__init__.py) and [loaders/\_\_init\_\_.py](file:///c:/public_health_platform/backend/etl/loaders/__init__.py).
+
+### Verification
+* Running `pytest backend/tests/test_normalizer.py backend/tests/test_etl_framework.py` executes 23 unit tests verifying all normalizer matches, quality calculations, and validation rules, resulting in 100% pass rates.
+
+
+
