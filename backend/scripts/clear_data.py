@@ -11,6 +11,7 @@ def clear_db():
         db.execute(text("TRUNCATE TABLE outlier_flags RESTART IDENTITY CASCADE"))
         db.execute(text("TRUNCATE TABLE district_scores RESTART IDENTITY CASCADE"))
         db.execute(text("TRUNCATE TABLE health_metrics RESTART IDENTITY CASCADE"))
+        db.execute(text("TRUNCATE TABLE dataset_metadata RESTART IDENTITY CASCADE"))
         db.execute(text("TRUNCATE TABLE data_quality_log RESTART IDENTITY CASCADE"))
         db.commit()
         print("Successfully truncated tables.")

@@ -101,3 +101,47 @@ def load_health_metrics(
     session.commit()
     logger.info(f"Loaded {inserted} health metric rows to database.")
     return inserted
+
+
+def load_dataset_metadata(
+    source: str,
+    year: int,
+    reporting_period: str,
+    dataset_version: str | None,
+    source_file: str | None,
+    session: Any,
+) -> None:
+    """
+    Insert or update a record in the dataset_metadata table.
+
+    Args:
+        source: Data source identifier.
+        year: Reporting base year.
+        reporting_period: Original period string (e.g. '2023-24').
+        dataset_version: Version of the dataset.
+        source_file: Path or filename of the source file.
+        session: SQLAlchemy Session instance.
+    """
+    from app.models.dataset_metadata import DatasetMetadata
+    from datetime import datetime
+
+    meta = session.query(DatasetMetadata).filter_by(source=source, year=year).first()
+    if meta:
+        meta.reporting_period = reporting_period
+        meta.dataset_version = dataset_version
+        meta.source_file = source_file
+        meta.ingestion_timestamp = datetime.utcnow()
+    else:
+        meta = DatasetMetadata(
+            source=source,
+            year=year,
+            reporting_period=reporting_period,
+            dataset_version=dataset_version,
+            source_file=source_file,
+            ingestion_timestamp=datetime.utcnow()
+        )
+        session.add(meta)
+    
+    session.commit()
+    logger.info(f"Loaded dataset metadata for {source} (year {year}, period {reporting_period})")
+

@@ -95,4 +95,6 @@ class DatasetConfig:
 
 
 from etl.config.hmis_config import hmis_config, HMIS_COLUMN_MAPPINGS
+from etl.config.demographics_config import demographics_config
+from etl.config.rhs_config import rhs_config, RHS_COLUMN_MAPPINGS
 

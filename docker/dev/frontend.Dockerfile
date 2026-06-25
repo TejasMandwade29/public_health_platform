@@ -4,10 +4,10 @@ RUN apk add --no-cache curl
 
 WORKDIR /app
 
-# Expose Next.js development server port
+# Expose Vite development server port
 EXPOSE 3000
 
-# Set environment variable for Next.js to enable hot-reloading in Docker
+# Set environment variable for Vite to enable hot-reloading in Docker
 ENV WATCHPACK_POLLING=true
 
 # Copy package.json first to cache layers

@@ -9,7 +9,7 @@ from app.db.session import SessionLocal
 from app.models.district import District
 from app.models.etl_run import EtlRun
 from etl.config import DatasetConfig
-from etl.loaders import load_health_metrics
+from etl.loaders import load_health_metrics, load_dataset_metadata
 from etl.pipelines import BasePipeline
 from etl.validators import MetricRegistryValidator, ValidationIssue
 
@@ -236,6 +236,20 @@ class HMISPipeline(BasePipeline):
                 
             # Perform bulk insert
             loaded_count = load_health_metrics(records_to_load, session)
+            
+            # Load dataset metadata
+            reporting_period = f"{self.year}-{str(self.year+1)[2:]}"
+            dataset_version = self.config.extra.get("version", "1.0") if self.config.extra else "1.0"
+            
+            load_dataset_metadata(
+                source=self.config.dataset_name,
+                year=self.year,
+                reporting_period=reporting_period,
+                dataset_version=dataset_version,
+                source_file=self.file_name,
+                session=session
+            )
+            
             self.rows_loaded = loaded_count
             return loaded_count
         except Exception as e:

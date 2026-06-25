@@ -204,4 +204,6 @@ class BasePipeline(ABC):
 
 
 from etl.pipelines.hmis import HMISPipeline
+from etl.pipelines.demographics import DemographicsPipeline
+
 

@@ -12,6 +12,7 @@ erDiagram
     districts ||--o{ health_metrics : "has many"
     districts ||--o{ district_scores : "has many"
     districts ||--o{ outlier_flags : "has many"
+    dataset_metadata ||--o{ health_metrics : "describes"
 
     districts {
         int id PK
@@ -35,6 +36,15 @@ erDiagram
         int year "Reporting year"
         float confidence_score "0.0-1.0"
         timestamptz created_at
+    }
+
+    dataset_metadata {
+        varchar source PK "hmis, nfhs5, rhs, census"
+        int year PK "Base year"
+        varchar reporting_period "Original period e.g. 2023-24"
+        varchar dataset_version "Version info"
+        varchar source_file "Ingested file path/name"
+        timestamptz ingestion_timestamp "Loading time"
     }
 
     district_scores {
@@ -150,6 +160,26 @@ erDiagram
 
 ---
 
+### Table: `dataset_metadata`
+
+| Aspect | Detail |
+|---|---|
+| **Why it exists** | Dimension table to store temporal information, source, version, file reference, and ingestion audit metadata. |
+| **Why it's needed** | Decouples reporting period strings (e.g. '2023-24') from individual metric rows to keep the fact table lean and avoid update anomalies. |
+
+| Field | Type | Nullable | Constraint | Purpose |
+|---|---|---|---|---|
+| `source` | `VARCHAR(50)` | No | PK | Data source identifier (e.g. 'hmis', 'nfhs5') |
+| `year` | `INTEGER` | No | PK | Base reporting year (e.g. 2023) |
+| `reporting_period` | `VARCHAR(50)` | No | — | Original period string (e.g. '2023-24') |
+| `dataset_version` | `VARCHAR(50)` | Yes | — | Ingested version tracking identifier |
+| `source_file` | `VARCHAR(255)` | Yes | — | Ingested file name or location path |
+| `ingestion_timestamp`| `TIMESTAMPTZ` | No | DEFAULT now() | Loading timestamp |
+
+**Unique**: `(source, year)` primary key.
+
+---
+
 ### Table: `district_scores`
 
 | Aspect | Detail |
@@ -252,14 +282,17 @@ erDiagram
 | [models/base.py](file:///c:/public_health_platform/backend/app/models/base.py) | DeclarativeBase — avoids circular imports |
 | [models/district.py](file:///c:/public_health_platform/backend/app/models/district.py) | District ORM with inline PostGIS geometry |
 | [models/health_metric.py](file:///c:/public_health_platform/backend/app/models/health_metric.py) | EAV health metrics with uniqueness + range constraints |
+| [models/dataset_metadata.py](file:///c:/public_health_platform/backend/app/models/dataset_metadata.py) | **[NEW]** Dataset metadata table containing reporting periods, versions, and source files |
 | [models/infrastructure_score.py](file:///c:/public_health_platform/backend/app/models/infrastructure_score.py) | Composite score with sub-components and methodology versioning |
 | [models/outlier_flag.py](file:///c:/public_health_platform/backend/app/models/outlier_flag.py) | Infrastructure-outcome mismatch flags |
 | [models/data_quality_log.py](file:///c:/public_health_platform/backend/app/models/data_quality_log.py) | ETL validation audit trail |
 | [models/__init__.py](file:///c:/public_health_platform/backend/app/models/__init__.py) | Re-exports all models for clean imports |
+| [pipelines/dataful_hmis.py](file:///c:/public_health_platform/backend/etl/pipelines/dataful_hmis.py) | **[NEW]** Dataful HMIS Ingestion Pipeline |
 | [alembic.ini](file:///c:/public_health_platform/backend/alembic.ini) | Alembic config — blank URL, set dynamically |
 | [alembic/env.py](file:///c:/public_health_platform/backend/alembic/env.py) | Migration runner — loads Settings, imports models |
 | [alembic/script.py.mako](file:///c:/public_health_platform/backend/alembic/script.py.mako) | Migration file template |
 | [alembic/versions/0001_initial_schema.py](file:///c:/public_health_platform/backend/alembic/versions/0001_initial_schema.py) | **Hand-written** initial migration with all 5 tables |
+| [alembic/versions/92ab7c4ed07c_create_dataset_metadata_table.py](file:///c:/public_health_platform/backend/alembic/versions/92ab7c4ed07c_create_dataset_metadata_table.py) | **[NEW]** Database migration for the `dataset_metadata` table |
 | [requirements.txt](file:///c:/public_health_platform/backend/requirements.txt) | Pinned Python dependencies |
 
 ---

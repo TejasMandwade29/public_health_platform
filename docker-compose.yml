@@ -39,6 +39,8 @@ services:
       - "${BACKEND_PORT:-8000}:8000"
     volumes:
       - ./backend:/app
+      - ./india_district.geojson:/app/india_district.geojson
+      - ./maharashtra_districts_optimized.geojson:/app/maharashtra_districts_optimized.geojson
     depends_on:
       db:
         condition: service_healthy

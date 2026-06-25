@@ -159,3 +159,12 @@ desktop.ini
 backend/etl/raw/hmis/*.xlsx
 backend/etl/raw/hmis/*.csv
 
+# Agent and configuration folders
+.agent/
+.claude/
+.gemini/
+
+# Temp folders and caches
+backend/raw_downloads/
+backend/c*
+*.log

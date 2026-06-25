@@ -24,10 +24,10 @@ public_health_platform/
 │   │   └── utils/            # Helper utilities
 │   ├── etl/                  # Polars ETL pipelines
 │   └── tests/                # Pytest suites
-├── frontend/                 # Next.js web application
+├── frontend/                 # Vite + React web application
 │   ├── public/               # Static assets
 │   └── src/                  # React components, hooks, style layers
-│       ├── app/              # Next.js page routers
+│       ├── pages/            # Page components
 │       └── components/       # Interface modules
 └── tests/                    # Global/E2E test files
 ```

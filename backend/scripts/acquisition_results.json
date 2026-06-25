@@ -1,0 +1,137 @@
+{
+  "HMIS": [
+    {
+      "url": "https://hmis.mohfw.gov.in/download/hmis-data.csv",
+      "reachable": false,
+      "downloaded": false,
+      "error": "HTTP Error 404: "
+    },
+    {
+      "url": "https://raw.githubusercontent.com/datameet/hmis/master/data/hmis.csv",
+      "reachable": false,
+      "downloaded": false,
+      "error": "HTTP Error 404: Not Found"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/cprindia/hmis/main/data.csv",
+      "reachable": false,
+      "downloaded": false,
+      "error": "HTTP Error 404: Not Found"
+    }
+  ],
+  "RHS": [
+    {
+      "url": "https://main.mohfw.gov.in/sites/default/files/RHS%202022-23.pdf",
+      "reachable": false,
+      "downloaded": false,
+      "error": "<urlopen error [Errno -2] Name or service not known>"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/datameet/rhs/master/rhs.csv",
+      "reachable": false,
+      "downloaded": false,
+      "error": "HTTP Error 404: Not Found"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/dataful/rhs/main/rhs.csv",
+      "reachable": false,
+      "downloaded": false,
+      "error": "HTTP Error 404: Not Found"
+    }
+  ],
+  "GeoJSON": [
+    {
+      "url": "https://raw.githubusercontent.com/datameet/maps/master/Districts/Census_2011/2011_Dist.geojson",
+      "reachable": false,
+      "downloaded": false,
+      "error": "HTTP Error 404: Not Found"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/yashveeeeeer/india-geodata/main/state/maharashtra.geojson",
+      "reachable": false,
+      "downloaded": false,
+      "error": "HTTP Error 404: Not Found"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/HindustanTimesLabs/shapefiles/master/state_ut/maharashtra/district.geojson",
+      "reachable": false,
+      "downloaded": false,
+      "error": "HTTP Error 404: Not Found"
+    }
+  ],
+  "LGD": [
+    {
+      "url": "https://raw.githubusercontent.com/planemad/india-local-government-directory/master/administrative/2-district.csv",
+      "reachable": true,
+      "downloaded": true,
+      "error": null,
+      "status_code": 200,
+      "filename": "LGD.csv",
+      "size": 26161,
+      "format": "csv",
+      "row_count": 763,
+      "columns": [
+        "State Code",
+        "State Name",
+        "District Code",
+        "District Name",
+        "Census 2001 Code",
+        "Census 2011 Code"
+      ],
+      "district_count": 1521,
+      "maharashtra_coverage": true
+    },
+    {
+      "url": "https://raw.githubusercontent.com/ramSeraph/opendata/master/lgd/districts.csv",
+      "reachable": false,
+      "downloaded": false,
+      "error": "Skipped (Already Acquired)"
+    },
+    {
+      "url": "https://lgdirectory.gov.in/downloadDirectory.do",
+      "reachable": false,
+      "downloaded": false,
+      "error": "Skipped (Already Acquired)"
+    }
+  ],
+  "Population_Projections": [
+    {
+      "url": "https://main.mohfw.gov.in/sites/default/files/Population%20Projection%20Report%202011-2036%20-%20upload_compressed_0.pdf",
+      "reachable": false,
+      "downloaded": false,
+      "error": "<urlopen error [Errno -2] Name or service not known>"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/SaiSiddhardhaKalla/NFHS/main/population.csv",
+      "reachable": false,
+      "downloaded": false,
+      "error": "HTTP Error 404: Not Found"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/datameet/population/master/projections.csv",
+      "reachable": false,
+      "downloaded": false,
+      "error": "HTTP Error 404: Not Found"
+    }
+  ],
+  "Census": [
+    {
+      "url": "https://raw.githubusercontent.com/AnkurDey76/India-Cencus-2011-Data-Analysis-Project/master/India_Census_2011.csv",
+      "reachable": false,
+      "downloaded": false,
+      "error": "HTTP Error 404: Not Found"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/shashikant190/India-Census-2011-Dataset/main/india-census-2011.csv",
+      "reachable": false,
+      "downloaded": false,
+      "error": "HTTP Error 404: Not Found"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/gggodhwani/indian_village_boundaries/master/csv/maharashtra.csv",
+      "reachable": false,
+      "downloaded": false,
+      "error": "HTTP Error 404: Not Found"
+    }
+  ]
+}

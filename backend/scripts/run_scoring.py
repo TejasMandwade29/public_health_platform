@@ -33,17 +33,27 @@ def run_scoring(year: int, methodology: str) -> None:
             return
 
         # Fetch district names to print a pretty ranking table
-        print("\n" + "=" * 90)
+        print("\n" + "=" * 120)
         print(f"DISTRICT SCORES & RANKINGS FOR {year} (Methodology: {methodology})")
-        print("=" * 90)
-        print(f"{'Rank':<5} | {'District Name':<30} | {'SDI Score':<10} | {'Confidence':<10}")
-        print("-" * 90)
+        print("=" * 120)
+        print(f"{'C-Rank':<6} | {'District Name':<25} | {'Composite':<9} | {'SDI (Rank)':<12} | {'Infra (Rank)':<12} | {'Confidence':<10}")
+        print("-" * 120)
         for s in scores:
             district_name = db.query(District).get(s.district_id).district_name
+            c_rank = str(s.composite_rank) if s.composite_rank is not None else "N/A"
+            comp_val = f"{s.composite_score:.2f}" if s.composite_score is not None else "N/A"
+            
             sdi_val = f"{s.service_delivery_index:.2f}" if s.service_delivery_index is not None else "N/A"
+            sdi_rank = str(s.service_delivery_rank) if s.service_delivery_rank is not None else "-"
+            sdi_display = f"{sdi_val} ({sdi_rank})"
+            
+            infra_val = f"{s.infrastructure_index:.2f}" if s.infrastructure_index is not None else "N/A"
+            infra_rank = str(s.infrastructure_rank) if s.infrastructure_rank is not None else "-"
+            infra_display = f"{infra_val} ({infra_rank})"
+            
             conf_val = f"{s.confidence_score * 100:.1f}%" if s.confidence_score is not None else "N/A"
-            print(f"{s.service_delivery_rank:<5} | {district_name:<30} | {sdi_val:<10} | {conf_val:<10}")
-        print("=" * 90)
+            print(f"{c_rank:<6} | {district_name:<25} | {comp_val:<9} | {sdi_display:<12} | {infra_display:<12} | {conf_val:<10}")
+        print("=" * 120)
         logger.info(f"Successfully computed and saved scores for {len(scores)} districts.")
 
         # Fetch and print outliers

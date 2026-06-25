@@ -10,6 +10,8 @@ from app.models.health_metric import HealthMetric
 from app.models.district_score import DistrictScore
 from app.models.outlier_flag import OutlierFlag
 from app.models.data_quality_log import DataQualityLog
+from app.models.dataset_metadata import DatasetMetadata
+from app.models.district_demographic import DistrictDemographic
 
 __all__ = [
     "Base",
@@ -18,4 +20,6 @@ __all__ = [
     "DistrictScore",
     "OutlierFlag",
     "DataQualityLog",
+    "DatasetMetadata",
+    "DistrictDemographic",
 ]

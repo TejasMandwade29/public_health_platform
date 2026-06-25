@@ -1,58 +1,41 @@
-import argparse
 import logging
+import os
 import sys
 from pathlib import Path
 
-# Add backend to Python path
+# Add the backend directory to Python path if running script directly
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from etl.config.hmis_config import hmis_config
-from etl.pipelines.hmis import HMISPipeline
+from etl.pipelines.dataful_hmis import DatafulHMISPipeline
 
-# Set up logging to stdout
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    handlers=[logging.StreamHandler(sys.stdout)]
-)
-logger = logging.getLogger("scripts.run_hmis_pipeline")
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
-
-def run_pipeline(file_path: str, year: int) -> None:
-    """
-    Execute the HMIS ETL pipeline for the specified file and year.
-    """
-    logger.info(f"Starting HMIS ingestion pipeline for file: {file_path}, year: {year}")
+def main():
+    if len(sys.argv) > 1:
+        file_path = sys.argv[1]
+    else:
+        # Default to the mock Dataful CSV dataset
+        file_path = str(Path(__file__).resolve().parents[1] / "etl" / "raw" / "sample" / "Dataful_HMIS_Maharashtra_2023_24.csv")
     
-    # Check if the file exists
+    year = 2023
+    
+    logger.info(f"Starting Dataful HMIS Pipeline for year {year}")
+    logger.info(f"Source file: {file_path}")
+    
     p = Path(file_path)
-    if not p.is_file():
-        logger.error(f"Raw HMIS workbook file not found: {file_path}")
+    if not p.exists():
+        logger.error(f"File not found: {p}")
         sys.exit(1)
         
     try:
-        pipeline = HMISPipeline(config=hmis_config, file_path=str(p.resolve()), year=year)
+        pipeline = DatafulHMISPipeline(config=hmis_config, file_path=str(p.resolve()), year=year)
         pipeline.run()
-        logger.info("HMIS ingestion pipeline completed successfully.")
+        logger.info("Dataful HMIS ingestion pipeline completed successfully.")
     except Exception as e:
-        logger.error(f"HMIS ingestion pipeline failed: {e}")
+        logger.error(f"Pipeline failed: {e}", exc_info=True)
         sys.exit(1)
 
-
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Run the HMIS Ingestion Pipeline")
-    parser.add_argument(
-        "--file",
-        type=str,
-        default="etl/raw/hmis/HMIS_Itemwise_Monthly_Annual_Report_Maharashtra_2023_24.xlsx",
-        help="Path to the raw HMIS Excel workbook"
-    )
-    parser.add_argument(
-        "--year",
-        type=int,
-        default=2023,
-        help="Reporting year for the dataset"
-    )
-    args = parser.parse_args()
-    
-    run_pipeline(args.file, args.year)
+    main()
